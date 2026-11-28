@@ -63,3 +63,5 @@ YouTube song IDs, titles, and artists are saved on this device when added and re
 ## Removing songs
 
 Choose **Music → Delete Songs**, select a song, and confirm **Delete Song** using the click wheel or by tapping the screen. Removing the current song stops playback; other songs stay in the queue. For YouTube songs, this also removes the saved entry. It does not delete the original local file or YouTube video.
+
+To clear everything at once, choose **Music → Delete Songs → Delete All Songs (N)** and confirm **Delete All N Songs**. **Cancel** is selected first, so an accidental double press is harmless. This stops playback and removes every song (YouTube, web, and local) along with their saved entries.

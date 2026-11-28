@@ -2698,7 +2698,15 @@
         if (menuId === "delete-songs") {
           return {
             title: "Delete Songs",
-            items: playlist.length ? playlist.map((track) => ({
+            items: playlist.length ? [
+              {
+                label: `Delete All Songs (${playlist.length})`,
+                chevron: true,
+                iconKey: "songs",
+                caption: "Clear the Library",
+                action: () => pushMenu("delete-all-confirm"),
+              },
+              ...playlist.map((track) => ({
               label: track.title,
               chevron: true,
               art: track.cover,
@@ -2707,11 +2715,28 @@
                 navStack.push({ view: "menu", menuId: "delete-confirm", selectedIndex: 0, track });
                 renderCurrentView();
               },
-            })) : [{
+            })),
+            ] : [{
               label: "No songs to delete",
               caption: "Library is Empty",
               action: () => {},
             }],
+          };
+        }
+
+        if (menuId === "delete-all-confirm") {
+          const count = playlist.length;
+          return {
+            title: "Delete All?",
+            items: [
+              // Cancel comes first so an accidental double press is harmless.
+              { label: "Cancel", iconKey: "songs", caption: "Keep My Songs", action: () => goBack() },
+              { label: `Delete All ${count} Song${count === 1 ? "" : "s"}`, iconKey: "info", caption: "This Can't Be Undone", action: () => {
+                const saved = deleteAllTracks();
+                goBack();
+                showStatusToast(saved ? "All songs removed" : "Save failed");
+              } },
+            ],
           };
         }
 
@@ -3173,6 +3198,36 @@
         if (track.cover?.startsWith("blob:")) URL.revokeObjectURL(track.cover);
         updateNowPlayingUI();
         if (wasCurrent) updateMediaMetadata();
+        return saved;
+      }
+
+      // Removes every song (YouTube, web, and local files) and stops playback.
+      function deleteAllTracks() {
+        const removed = playlist.splice(0, playlist.length);
+        if (!removed.length) return true;
+        playbackToken++;
+        currentIndex = -1;
+        flowIndex = 0;
+        upcomingShuffleIndex = null;
+        consecutivePlaybackErrors = 0;
+        isPlaying = false;
+        isYtBuffering = false;
+        pendingYtId = null;
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+        if (ytPlayer && isYtReady && typeof ytPlayer.stopVideo === "function") {
+          ytPlayer.stopVideo();
+        }
+        setPlayStateIndicator("stopped");
+        if (keepAlive && keepAlive.inPip) keepAlive.exitPip();
+        for (const track of removed) {
+          if (track.type === "local" && track.url?.startsWith("blob:")) URL.revokeObjectURL(track.url);
+          if (track.cover?.startsWith("blob:")) URL.revokeObjectURL(track.cover);
+        }
+        const saved = saveLibrary();
+        updateNowPlayingUI();
+        updateMediaMetadata();
         return saved;
       }
 
