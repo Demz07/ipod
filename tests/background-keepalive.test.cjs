@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { create, SILENT_GAIN } = require('../background-keepalive.js');
+const { create, SILENT_GAIN, TONE_HZ } = require('../background-keepalive.js');
 
 function fakes({ captureStream = true, playRejects = false } = {}) {
   const log = [];
@@ -21,7 +21,7 @@ function fakes({ captureStream = true, playRejects = false } = {}) {
   class AudioContext {
     constructor() { this.state = 'suspended'; log.push('ctx'); }
     resume() { this.state = 'running'; log.push('resume'); return Promise.resolve(); }
-    createOscillator() { return { connect() {}, start() { log.push('osc'); } }; }
+    createOscillator() { return { frequency: { set value(v) { log.push(`hz ${v}`); } }, connect() {}, start() { log.push('osc'); } }; }
     createGain() { return { gain: { set value(v) { gainValue = v; } }, connect() {} }; }
     createMediaStreamDestination() { return { stream: { kind: 'audio', getAudioTracks: () => ['audioTrack'] } }; }
   }
@@ -41,7 +41,11 @@ test('arming builds a canvas video with a near-silent audio track and plays it u
   assert.equal(f.gain(), SILENT_GAIN);
   assert(draws >= 1, 'canvas has content before capture');
   assert(f.log.includes('play muted=false'));
-  assert.equal(f.video.volume, 0.01);
+  assert.equal(f.video.volume, 1);
+  assert(f.log.includes(`hz ${TONE_HZ}`), 'low inaudible tone');
+  // Above Chrome's ~-72 dBFS "playing sound" threshold, far below hearing at 20 Hz.
+  const dbfs = 20 * Math.log10(SILENT_GAIN * f.video.volume);
+  assert(dbfs > -72 && dbfs <= -55, `level ${dbfs} dBFS`);
   await flush();
   assert.equal(f.video.paused, true, 'paused again because nothing needs it yet');
 });
@@ -82,11 +86,14 @@ test('bridges quick stop/start gaps (e.g. between songs) without pausing', async
 
 test('a later tap unmutes a keep-alive that was only allowed to start muted', async () => {
   const f = fakes({ playRejects: true });
-  const ka = create({ video: f.video, canvas: f.canvas, draw() {}, win: f.win, doc: f.doc });
+  const events = [];
+  const ka = create({ video: f.video, canvas: f.canvas, draw() {}, win: f.win, doc: f.doc, onEvent: (name) => events.push(name) });
   ka.arm(); ka.setActive(true); await flush();
   assert.equal(ka.audible, false);
+  assert(events.includes('play-blocked') && events.includes('muted-start'), 'reported for the background log');
   ka.arm(); // next tap
   assert.equal(ka.audible, true);
+  assert(events.includes('unmuted'));
   ka.setActive(false, { immediate: true }); // stop the redraw timer
 });
 

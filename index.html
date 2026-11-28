@@ -1389,7 +1389,58 @@
       let kaHold = false;
       let lastUserPauseAt = 0;
       let ytAutoResumes = [];
-      const APP_VERSION = "10";
+      const APP_VERSION = "11";
+      // Android (Chrome/Brave): keep the keep-alive running for every song
+      // while music plays, like the original pocket player. Restarting it
+      // later without a tap can be refused (Brave blocks sound that doesn't
+      // start from a tap), which would end background play. iOS only allows
+      // one sound at a time, so there it runs for YouTube video mode only.
+      const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      const KEEPALIVE_ALWAYS = !IS_IOS;
+
+      // --- BACKGROUND LOG ---
+      // A small on-device diary of what happens while the app is hidden, so
+      // screen-off problems on a real phone can be diagnosed (Settings →
+      // Background Log → Copy Log). Saved at once in case the phone closes
+      // the app.
+      const BG_LOG_KEY = "ipod-classic-bg-log";
+      const BG_LOG_MAX = 200;
+      const bgLogEntries = (() => {
+        try {
+          const saved = JSON.parse(window.localStorage.getItem(BG_LOG_KEY));
+          return Array.isArray(saved) ? saved.slice(-BG_LOG_MAX) : [];
+        } catch (error) {
+          return [];
+        }
+      })();
+      function bgLog(message) {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        bgLogEntries.push(`${stamp}${document.hidden ? " [off]" : ""} ${message}`);
+        if (bgLogEntries.length > BG_LOG_MAX) bgLogEntries.splice(0, bgLogEntries.length - BG_LOG_MAX);
+        try { window.localStorage.setItem(BG_LOG_KEY, JSON.stringify(bgLogEntries)); } catch (error) {}
+      }
+      function bgLogText() {
+        const mode = window.matchMedia && window.matchMedia("(display-mode: standalone)").matches ? "installed app" : "browser tab";
+        return [`iPod background log — v${APP_VERSION}, ${mode}${navigator.brave ? ", Brave" : ""}`, navigator.userAgent, ...bgLogEntries].join("\n");
+      }
+      function copyBgLog() {
+        const text = bgLogText();
+        const share = () => {
+          if (navigator.share) navigator.share({ title: "iPod background log", text }).catch(() => {});
+          else showStatusToast("Copy not supported");
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => showStatusToast("Log copied"), share);
+        } else {
+          share();
+        }
+      }
+      bgLog(`App opened (v${APP_VERSION})${document.wasDiscarded ? " — ⚠ the phone had closed it in the background" : ""}`);
+      document.addEventListener("visibilitychange", () => bgLog(document.hidden ? "App hidden / screen off" : "App visible"));
+      document.addEventListener("freeze", () => bgLog("⚠ The phone froze the app"));
+      document.addEventListener("resume", () => bgLog("App unfrozen"));
 
       // When the audio-only stream servers keep failing, YouTube songs go
       // straight to video mode (instant song changes, no silent gap).
@@ -1870,8 +1921,15 @@
         video: kaVideo,
         canvas: kaCanvas,
         draw: drawKeepAlive,
-        onPipChange: () => syncKeepAlive(),
+        onPipChange: (inPip) => { bgLog(inPip ? "Floating window opened" : "Floating window closed"); syncKeepAlive(); },
+        onEvent: (name, detail) => {
+          if (name === "play-blocked") bgLog(`⚠ Browser blocked the keep-alive sound (${detail || "no reason"})`);
+          else if (name === "muted-start") bgLog("⚠ Keep-alive could only start muted — tap the screen once");
+          else if (name === "unmuted") bgLog("Keep-alive unmuted by a tap");
+        },
       });
+      kaVideo.addEventListener("playing", () => bgLog(`Keep-alive on${kaVideo.muted ? " (muted)" : ""}`));
+      kaVideo.addEventListener("pause", () => bgLog("Keep-alive off"));
 
       function syncKeepAlive() {
         if (!keepAlive) return;
@@ -1882,12 +1940,13 @@
         const youtubeVideo = !!track && track.type === "youtube" && (track.playback === "embed" || track.playback === "resolving");
         // A native song that is really playing keeps the app alive by itself.
         const nativeLive = isCurrentNativeSource(track) && !audio.paused && audio.readyState >= 3;
-        const want = isPlaying && (youtubeVideo || (kaHold && !nativeLive));
+        const want = isPlaying && (youtubeVideo || KEEPALIVE_ALWAYS || (kaHold && !nativeLive));
         kaHold = want;
         // A pause while the app is open stops it at once; anything else gets
         // a short grace period so quick stop/start gaps are bridged.
         keepAlive.setActive(want, { immediate: !isPlaying && !document.hidden });
-        kaVideo.classList.toggle("visible", keepAlive.active && !keepAlive.inPip);
+        // Only shown over the cover for YouTube (other songs show their own art).
+        kaVideo.classList.toggle("visible", keepAlive.active && !keepAlive.inPip && (youtubeVideo || !KEEPALIVE_ALWAYS));
         if ("mediaSession" in navigator) {
           // Lets supporting browsers open the floating window automatically.
           const handler = keepAlive.active && settings.floatingPlayer
@@ -1937,6 +1996,8 @@
             onStateChange: (e) => {
               // Only the foreground video fallback is driven by the embed.
               if (!usesEmbed(playlist[currentIndex])) return;
+              const stateName = { 0: "ended", 1: "playing", 2: "paused" }[e.data];
+              if (stateName) bgLog(`YouTube ${stateName}`);
               if (e.data === YT.PlayerState.PLAYING) {
                 isPlaying = true;
                 isYtBuffering = false;
@@ -1949,6 +2010,7 @@
                 isYtBuffering = true;
               } else if (e.data === YT.PlayerState.PAUSED) {
                 if (shouldAutoResumeYoutube()) {
+                  bgLog("YouTube paused itself while hidden — resuming");
                   // Paused by the browser/player (not the user) while the
                   // app is hidden: resume instead of going silent.
                   const resumeTrack = playlist[currentIndex];
@@ -1970,6 +2032,7 @@
             onError: (e) => {
               if (!usesEmbed(playlist[currentIndex])) return;
               console.warn("YouTube player error:", e && e.data);
+              bgLog(`⚠ YouTube error ${e && e.data} (video unavailable) — skipping`);
               isPlaying = false;
               isYtBuffering = false;
               showStatusToast("Video unavailable");
@@ -2880,6 +2943,36 @@
           };
         }
 
+        if (menuId === "bg-log") {
+          const recent = bgLogEntries.slice(-80).reverse();
+          return {
+            title: "Background Log",
+            items: [
+              { label: "Copy Log", iconKey: "info", caption: `${bgLogEntries.length} Entries • Paste in Chat`, action: () => copyBgLog() },
+              {
+                label: "Clear Log",
+                iconKey: "info",
+                caption: "Start a Fresh Test",
+                action: () => {
+                  bgLogEntries.length = 0;
+                  try { window.localStorage.removeItem(BG_LOG_KEY); } catch (error) {}
+                  bgLog(`Log cleared (v${APP_VERSION})`);
+                  renderCurrentView();
+                },
+              },
+              ...recent.map((entry) => {
+                const match = entry.match(/^(\S+ \S+)(?: \[off\])? (.*)$/);
+                return {
+                  label: match ? match[2] : entry,
+                  iconKey: "info",
+                  caption: match ? `${match[1]}${entry.includes(" [off] ") ? " • Screen Off" : ""}` : "",
+                  action: () => {},
+                };
+              }),
+            ],
+          };
+        }
+
         if (menuId === "settings") {
           return {
             title: "Settings",
@@ -2905,6 +2998,13 @@
                   renderCurrentView();
                   showStatusToast(keepAlive && keepAlive.audible ? "Background ready" : "Tap again to enable");
                 },
+              },
+              {
+                label: "Background Log",
+                chevron: true,
+                iconKey: "info",
+                caption: "For Screen-Off Problems",
+                action: () => pushMenu("bg-log"),
               },
               {
                 label: `Floating Player: ${settings.floatingPlayer ? "On" : "Off"}`,
@@ -3400,6 +3500,7 @@
           // silent gap between songs), and quietly re-check the servers so
           // later songs can use audio streams again.
           streamResolver.resolve(track.ytId).then(() => noteStreamResult(true), () => {});
+          bgLog("Video mode (audio servers down)");
           fallbackToEmbed(track, resumeAt);
           return;
         }
@@ -3419,6 +3520,7 @@
             if (!force) noteStreamResult(false);
             if (token !== playbackToken || playlist[currentIndex] !== track) return;
             console.warn("No background audio stream for", track.ytId, error);
+            bgLog("Audio servers failed — video mode");
             fallbackToEmbed(track, resumeAt);
             refreshTrackUI();
           },
@@ -3426,6 +3528,7 @@
       }
 
       function useYoutubeStream(track, entry, resumeAt = 0) {
+        bgLog("Audio stream found");
         stopEmbedPlayer();
         track.playback = "stream";
         track.streamUrl = entry.url;
@@ -3465,6 +3568,7 @@
         }
         const track = playlist[index];
         updateMediaMetadata();
+        bgLog(`▶ Song ${index + 1}/${playlist.length}: ${track.title} (${track.type === "web" ? track.source : track.type})`);
 
         if (track.type === "youtube") {
           startYoutubeTrack(track);
@@ -3563,6 +3667,7 @@
 
         if (isPlaying) {
           lastUserPauseAt = Date.now();
+          bgLog("Paused by you");
           if (ytPlayer && isYtReady && typeof ytPlayer.pauseVideo === "function") {
             ytPlayer.pauseVideo();
           }
@@ -3604,6 +3709,7 @@
       }
 
       function stopAtEndOfQueue() {
+        bgLog("Stopped (end of queue)");
         isPlaying = false;
         setPlayStateIndicator("stopped");
         if (currentNav().view === "menu") renderCurrentView();
@@ -3674,6 +3780,7 @@
         if (!isCurrentNativeSource(track)) return;
         const resumeAt = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
         console.warn("Audio error:", audio.error && audio.error.code, track.title);
+        bgLog(`⚠ Audio error ${audio.error && audio.error.code}`);
         if (track.type === "youtube") {
           track.streamFailures = (track.streamFailures || 0) + 1;
           if (track.streamFailures === 1) {
@@ -3753,6 +3860,7 @@
       });
       audio.addEventListener("pause", () => {
         if (!isCurrentNativeSource(playlist[currentIndex]) || !audio.paused) return;
+        if (document.hidden) bgLog("Audio paused while hidden");
         isPlaying = false;
         setPlayStateIndicator("paused");
         updateMediaPosition();
