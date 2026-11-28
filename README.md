@@ -37,13 +37,17 @@ node --test tests/*.cjs
 When no audio-only stream is available for a YouTube song, it plays in the embedded YouTube player ("video mode"). Phones normally pause that player when you leave the app or turn off the screen. To prevent this, `background-keepalive.js` keeps the page "playing media":
 
 1. A `<canvas>` is turned into a live video with `canvas.captureStream()`.
-2. A near-silent oscillator (gain 0.0001) is added as an audio track through a Web Audio `MediaStreamDestination`.
+2. An inaudible 20 Hz tone at about −60 dBFS is added as an audio track through a Web Audio `MediaStreamDestination`. That is loud enough for Chrome to count the app as playing sound (it ignores anything below about −72 dBFS), but far below what people can hear at 20 Hz.
 3. That stream plays **unmuted** in a small `<video>` (shown over the Now Playing cover). It is armed on your first tap, because browsers only allow audible playback that starts from a tap.
 4. When you leave the app, it tries to open a floating Picture-in-Picture mini player with the cover, title, and progress. Turn this off in **Settings → Floating Player**. The window closes again when you return.
 
-Once it's running, the keep-alive stays on through song changes, "connecting…", and skipped songs. It stops only when you pause, the queue ends, or a song is actually playing through the normal audio player (which keeps the app awake by itself). With the screen off, any silent moment lets the phone freeze the app for good, and then the next song can never start. A short stop/start is bridged by a 2.5 s grace period. If YouTube pauses itself while the app is hidden, it is resumed (up to 3 times in 30 s, so a real pause still wins).
+On **Android (Chrome/Brave)** the keep-alive runs for every song while music plays, like the original pocket player. It is started by a tap, so it never needs a tapless restart later (Brave can block those). On iOS, which allows only one sound at a time, it runs only for YouTube video mode. Once it's running, it stays on through song changes, "connecting…", and skipped songs. It stops only when you pause, the queue ends, or a song is actually playing through the normal audio player (which keeps the app awake by itself). With the screen off, any silent moment lets the phone freeze the app for good, and then the next song can never start. A short stop/start is bridged by a 2.5 s grace period. If YouTube pauses itself while the app is hidden, it is resumed (up to 3 times in 30 s, so a real pause still wins).
 
 After two YouTube songs in a row fail to get an audio-only stream, YouTube songs go straight to video mode for the next 6 hours, so song changes are instant instead of waiting on dead servers. The servers keep being checked quietly, and audio streams are used again once one answers. **Settings → Background** shows **Ready** once your first tap has enabled it (**Tap Once** / **Tap Again** otherwise). **About iPod** shows the app version, so you can check that an installed app has updated.
+
+**Background Log** (Settings) keeps an on-device diary of what happened while the app was hidden: screen off/on, song changes, YouTube playing/paused/ended, blocked or muted keep-alive starts, and the phone freezing or closing the app. **Copy Log** copies it (or opens Share) so it can be pasted into a bug report, and **Clear Log** starts a fresh test. It's stored only on the device (last 200 entries).
+
+**Android tips:** set Chrome or Brave to **Unrestricted** battery use (Android Settings → Apps → Chrome/Brave → Battery). Many phones (Samsung, Xiaomi, Oppo, realme, vivo, Infinix…) otherwise close background apps.
 
 While YouTube plays in video mode, Now Playing shows **"YouTube • Background Video"**. Whether a phone keeps the video playing still depends on the browser. Covers are drawn through `wsrv.nl` when the image host doesn't allow cross-origin use.
 

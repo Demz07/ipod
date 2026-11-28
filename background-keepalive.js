@@ -3,7 +3,7 @@
 //
 // How it works (the same technique as the Y2K pocket player):
 //   1. A <canvas> is turned into a live video with canvas.captureStream().
-//   2. A near-silent oscillator (gain 0.0001) is added as an audio track via
+//   2. An inaudible 20 Hz tone (about -60 dBFS) is added as an audio track via
 //      a Web Audio MediaStreamDestination.
 //   3. That stream plays UNMUTED in a real <video> element, started from a
 //      tap. To the browser the page is now actively playing audible media, so
@@ -17,18 +17,30 @@
   if (typeof module === "object" && module.exports) module.exports = factory();
   else root.BackgroundKeepAlive = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  const SILENT_GAIN = 0.0001;
+  // The keep-alive tone: 20 Hz at about -60 dBFS. Browsers (Chrome's
+  // "is this tab playing sound?" check ignores anything below ~-72 dBFS)
+  // count this as real sound, so the app keeps background priority even
+  // between songs. People can't hear it: at 20 Hz hearing needs ~75+ dB SPL,
+  // and -60 dBFS on headphones at full volume is around 40 dB SPL.
+  const SILENT_GAIN = 0.001;
+  const TONE_HZ = 20;
+  const VIDEO_VOLUME = 1;
 
   // graceMs: how long the keep-alive keeps running after it stops being
   // needed. A quick stop/start (e.g. between songs) must never go silent,
   // or a phone with the screen off freezes the page for good.
-  function create({ video, canvas, draw, fps = 15, win = globalThis, doc = globalThis.document, onPipChange, graceMs = 2500 } = {}) {
+  // onEvent(name, detail): optional diagnostics hook ("play-blocked", "muted-start", ...).
+  function create({ video, canvas, draw, fps = 15, win = globalThis, doc = globalThis.document, onPipChange, onEvent, graceMs = 2500 } = {}) {
     let armed = false;
     let wanted = false;
     let inPip = false;
     let audioCtx = null;
     let timer = null;
     let offTimer = null;
+
+    const emit = (name, detail) => {
+      try { if (typeof onEvent === "function") onEvent(name, detail); } catch (error) {}
+    };
 
     function render() {
       try { draw(canvas.getContext("2d"), { inPip }); } catch (error) {}
@@ -44,6 +56,7 @@
       if (AudioCtx) {
         audioCtx = new AudioCtx();
         const osc = audioCtx.createOscillator();
+        try { osc.frequency.value = TONE_HZ; } catch (error) {}
         const gain = audioCtx.createGain();
         gain.gain.value = SILENT_GAIN;
         const dest = audioCtx.createMediaStreamDestination();
@@ -68,14 +81,15 @@
 
     function playVideo() {
       video.muted = false;
-      video.volume = 0.01;
+      video.volume = VIDEO_VOLUME;
       let attempt;
       try { attempt = Promise.resolve(video.play()); } catch (error) { attempt = Promise.reject(error); }
       // If audible playback is refused, a muted video still allows the
       // floating window (but can't keep audio alive by itself).
-      return attempt.catch(() => {
+      return attempt.catch((error) => {
+        emit("play-blocked", error && error.name);
         video.muted = true;
-        return video.play();
+        return Promise.resolve(video.play()).then(() => emit("muted-start"));
       });
     }
 
@@ -96,7 +110,7 @@
         resumeAudio();
         if (shouldRun() && video.paused) playVideo().catch(() => {});
         // An earlier start may have only been allowed muted; a tap can unmute.
-        else if (!video.paused && video.muted) { video.muted = false; video.volume = 0.01; }
+        else if (!video.paused && video.muted) { video.muted = false; video.volume = VIDEO_VOLUME; emit("unmuted"); }
         return true;
       }
       let stream;
@@ -192,5 +206,5 @@
     };
   }
 
-  return { create, SILENT_GAIN };
+  return { create, SILENT_GAIN, TONE_HZ };
 });

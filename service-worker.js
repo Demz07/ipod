@@ -1,4 +1,4 @@
-const CACHE_NAME = "ipod-classic-shell-v10";
+const CACHE_NAME = "ipod-classic-shell-v11";
 const SHELL = [
   "./",
   "./index.html",
