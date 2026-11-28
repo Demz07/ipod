@@ -19,12 +19,16 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const SILENT_GAIN = 0.0001;
 
-  function create({ video, canvas, draw, fps = 15, win = globalThis, doc = globalThis.document, onPipChange } = {}) {
+  // graceMs: how long the keep-alive keeps running after it stops being
+  // needed. A quick stop/start (e.g. between songs) must never go silent,
+  // or a phone with the screen off freezes the page for good.
+  function create({ video, canvas, draw, fps = 15, win = globalThis, doc = globalThis.document, onPipChange, graceMs = 2500 } = {}) {
     let armed = false;
     let wanted = false;
     let inPip = false;
     let audioCtx = null;
     let timer = null;
+    let offTimer = null;
 
     function render() {
       try { draw(canvas.getContext("2d"), { inPip }); } catch (error) {}
@@ -91,6 +95,8 @@
       if (armed) {
         resumeAudio();
         if (shouldRun() && video.paused) playVideo().catch(() => {});
+        // An earlier start may have only been allowed muted; a tap can unmute.
+        else if (!video.paused && video.muted) { video.muted = false; video.volume = 0.01; }
         return true;
       }
       let stream;
@@ -105,17 +111,29 @@
       return true;
     }
 
-    function setActive(on) {
+    function stopNow() {
+      clearTimeout(offTimer);
+      offTimer = null;
+      if (shouldRun()) return;
+      if (!video.paused) video.pause();
+      stopLoop();
+    }
+
+    // setActive(false) waits graceMs before pausing unless { immediate: true }.
+    function setActive(on, { immediate = false } = {}) {
       wanted = !!on;
       if (!armed) return;
       if (shouldRun()) {
+        clearTimeout(offTimer);
+        offTimer = null;
         resumeAudio();
         render();
         if (video.paused) playVideo().catch(() => {});
         startLoop();
-      } else {
-        if (!video.paused) video.pause();
-        stopLoop();
+      } else if (immediate || !graceMs) {
+        stopNow();
+      } else if (!offTimer && !video.paused) {
+        offTimer = setTimeout(stopNow, graceMs);
       }
     }
 
@@ -167,6 +185,8 @@
       exitPip,
       render,
       get armed() { return armed; },
+      // False if browsers only allowed a muted start (which can't keep audio alive).
+      get audible() { return armed && !video.muted; },
       get active() { return armed && shouldRun(); },
       get inPip() { return inPip; },
     };

@@ -41,7 +41,11 @@ When no audio-only stream is available for a YouTube song, it plays in the embed
 3. That stream plays **unmuted** in a small `<video>` (shown over the Now Playing cover). It is armed on your first tap, because browsers only allow audible playback that starts from a tap.
 4. When you leave the app, it tries to open a floating Picture-in-Picture mini player with the cover, title, and progress. Turn this off in **Settings → Floating Player**. The window closes again when you return.
 
-The keep-alive runs only while a YouTube song is playing in video mode, so it never affects songs that already play through the native audio element. Now Playing then shows **"YouTube • Background Video"**. Whether a phone keeps the video playing still depends on the browser. Covers are drawn through `wsrv.nl` when the image host doesn't allow cross-origin use.
+Once it's running, the keep-alive stays on through song changes, "connecting…", and skipped songs. It stops only when you pause, the queue ends, or a song is actually playing through the normal audio player (which keeps the app awake by itself). With the screen off, any silent moment lets the phone freeze the app for good, and then the next song can never start. A short stop/start is bridged by a 2.5 s grace period. If YouTube pauses itself while the app is hidden, it is resumed (up to 3 times in 30 s, so a real pause still wins).
+
+After two YouTube songs in a row fail to get an audio-only stream, YouTube songs go straight to video mode for the next 6 hours, so song changes are instant instead of waiting on dead servers. The servers keep being checked quietly, and audio streams are used again once one answers. **Settings → Background** shows **Ready** once your first tap has enabled it (**Tap Once** / **Tap Again** otherwise). **About iPod** shows the app version, so you can check that an installed app has updated.
+
+While YouTube plays in video mode, Now Playing shows **"YouTube • Background Video"**. Whether a phone keeps the video playing still depends on the browser. Covers are drawn through `wsrv.nl` when the image host doesn't allow cross-origin use.
 
 ## Search Music (plays in the background)
 

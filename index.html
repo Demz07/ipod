@@ -1382,6 +1382,29 @@
       };
       let keepAlive = null; // Background keep-alive for YouTube video mode (set up below).
       let autoOpenedPip = false;
+      // Once YouTube plays through the keep-alive, it stays on across song
+      // changes, "connecting" and errors until the user pauses or a native
+      // song is really playing: with the screen off, any silent gap lets the
+      // phone freeze the app for good.
+      let kaHold = false;
+      let lastUserPauseAt = 0;
+      let ytAutoResumes = [];
+      const APP_VERSION = "10";
+
+      // When the audio-only stream servers keep failing, YouTube songs go
+      // straight to video mode (instant song changes, no silent gap).
+      const STREAM_FAIL_KEY = "ipod-classic-stream-fails";
+      let streamFailStreak = (() => {
+        try {
+          const saved = JSON.parse(window.localStorage.getItem(STREAM_FAIL_KEY));
+          if (saved && Date.now() - saved.at < 6 * 3600 * 1000) return saved.n | 0;
+        } catch (error) {}
+        return 0;
+      })();
+      function noteStreamResult(ok) {
+        streamFailStreak = ok ? 0 : streamFailStreak + 1;
+        try { window.localStorage.setItem(STREAM_FAIL_KEY, JSON.stringify({ n: streamFailStreak, at: Date.now() })); } catch (error) {}
+      }
 
       let navStack = [{ view: "menu", menuId: "main", selectedIndex: 0 }];
       let flowIndex = 0;
@@ -1854,7 +1877,16 @@
         if (!keepAlive) return;
         const track = playlist[currentIndex];
         loadKeepAliveArt(track ? track.coverUrl || track.cover || "" : "");
-        keepAlive.setActive(isPlaying && usesEmbed(track));
+        // YouTube in video mode, or still connecting (which may end in video
+        // mode while the screen is off).
+        const youtubeVideo = !!track && track.type === "youtube" && (track.playback === "embed" || track.playback === "resolving");
+        // A native song that is really playing keeps the app alive by itself.
+        const nativeLive = isCurrentNativeSource(track) && !audio.paused && audio.readyState >= 3;
+        const want = isPlaying && (youtubeVideo || (kaHold && !nativeLive));
+        kaHold = want;
+        // A pause while the app is open stops it at once; anything else gets
+        // a short grace period so quick stop/start gaps are bridged.
+        keepAlive.setActive(want, { immediate: !isPlaying && !document.hidden });
         kaVideo.classList.toggle("visible", keepAlive.active && !keepAlive.inPip);
         if ("mediaSession" in navigator) {
           // Lets supporting browsers open the floating window automatically.
@@ -1863,6 +1895,16 @@
             : null;
           try { navigator.mediaSession.setActionHandler("enterpictureinpicture", handler); } catch (error) {}
         }
+      }
+
+      function shouldAutoResumeYoutube() {
+        if (!document.hidden || !isPlaying || !keepAlive || !keepAlive.active) return false;
+        if (Date.now() - lastUserPauseAt < 2000) return false;
+        const now = Date.now();
+        ytAutoResumes = ytAutoResumes.filter((t) => now - t < 30000);
+        if (ytAutoResumes.length >= 3) return false; // Don't fight a real pause.
+        ytAutoResumes.push(now);
+        return true;
       }
 
       // --- DYNAMIC YOUTUBE LOADER ---
@@ -1906,6 +1948,15 @@
               } else if (e.data === YT.PlayerState.BUFFERING) {
                 isYtBuffering = true;
               } else if (e.data === YT.PlayerState.PAUSED) {
+                if (shouldAutoResumeYoutube()) {
+                  // Paused by the browser/player (not the user) while the
+                  // app is hidden: resume instead of going silent.
+                  const resumeTrack = playlist[currentIndex];
+                  setTimeout(() => {
+                    if (playlist[currentIndex] === resumeTrack && usesEmbed(resumeTrack) && isPlaying && ytPlayer && isYtReady) ytPlayer.playVideo();
+                  }, 300);
+                  return;
+                }
                 isPlaying = false;
                 isYtBuffering = false;
                 setPlayStateIndicator("paused");
@@ -2846,6 +2897,16 @@
                 action: () => cycleRepeatMode(1),
               },
               {
+                // Tapping any row arms the keep-alive (see onUserActivation).
+                label: `Background: ${!keepAlive ? "Unsupported" : !keepAlive.armed ? "Tap Once" : keepAlive.audible ? "Ready" : "Tap Again"}`,
+                iconKey: "nowplaying",
+                caption: "YouTube Screen-Off Play",
+                action: () => {
+                  renderCurrentView();
+                  showStatusToast(keepAlive && keepAlive.audible ? "Background ready" : "Tap again to enable");
+                },
+              },
+              {
                 label: `Floating Player: ${settings.floatingPlayer ? "On" : "Off"}`,
                 iconKey: "nowplaying",
                 caption: "Mini Window on Exit",
@@ -2888,7 +2949,7 @@
               {
                 label: `About iPod`,
                 iconKey: "info",
-                caption: `${playlist.length} Tracks • OS 1.1.4`,
+                caption: `${playlist.length} Tracks • App v${APP_VERSION}`,
                 action: () => {},
               },
             ],
@@ -3334,6 +3395,14 @@
           useYoutubeStream(track, cached, resumeAt);
           return;
         }
+        if (!force && streamFailStreak >= 2) {
+          // The audio servers keep failing: play the video right away (no
+          // silent gap between songs), and quietly re-check the servers so
+          // later songs can use audio streams again.
+          streamResolver.resolve(track.ytId).then(() => noteStreamResult(true), () => {});
+          fallbackToEmbed(track, resumeAt);
+          return;
+        }
         stopEmbedPlayer();
         audio.pause();
         track.playback = "resolving";
@@ -3341,11 +3410,13 @@
         setPlayStateIndicator("playing");
         streamResolver.resolve(track.ytId, { force }).then(
           (entry) => {
+            noteStreamResult(true);
             if (token !== playbackToken || playlist[currentIndex] !== track) return;
             useYoutubeStream(track, entry, resumeAt);
             refreshTrackUI();
           },
           (error) => {
+            if (!force) noteStreamResult(false);
             if (token !== playbackToken || playlist[currentIndex] !== track) return;
             console.warn("No background audio stream for", track.ytId, error);
             fallbackToEmbed(track, resumeAt);
@@ -3491,6 +3562,7 @@
         }
 
         if (isPlaying) {
+          lastUserPauseAt = Date.now();
           if (ytPlayer && isYtReady && typeof ytPlayer.pauseVideo === "function") {
             ytPlayer.pauseVideo();
           }
@@ -3677,6 +3749,7 @@
         track.streamFailures = 0;
         connectCaptureSource();
         prefetchUpcoming();
+        syncKeepAlive(); // A playing native song keeps the app alive by itself.
       });
       audio.addEventListener("pause", () => {
         if (!isCurrentNativeSource(playlist[currentIndex]) || !audio.paused) return;
