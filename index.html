@@ -477,6 +477,29 @@
         display: block;
       }
 
+      /* Background keep-alive video (YouTube video mode). It shows the same
+         cover art, and stays visible so phones can pop it out into a
+         floating Picture-in-Picture window when the app is left. */
+      .np-ka-video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: none;
+        pointer-events: none;
+        background: transparent;
+      }
+      .np-ka-video.visible {
+        display: block;
+      }
+      #ka-canvas {
+        position: fixed;
+        left: -9999px;
+        top: -9999px;
+        pointer-events: none;
+      }
+
       .np-info {
         flex: 1;
         min-width: 0;
@@ -949,6 +972,7 @@
                 <div class="np-top">
                   <div class="np-art-frame">
                     <img src="" alt="" class="np-art-img" id="np-art-img" />
+                    <video id="ka-video" class="np-ka-video" playsinline webkit-playsinline autopictureinpicture aria-hidden="true"></video>
                   </div>
                   <div class="np-info">
                     <div class="np-header-row">
@@ -1104,12 +1128,14 @@
          one native element so playback continues in the background. -->
     <audio id="audio" crossorigin="anonymous" preload="auto" playsinline></audio>
     <div id="yt-player-container"><div id="yt-player"></div></div>
+    <canvas id="ka-canvas" width="320" height="320" aria-hidden="true"></canvas>
     <input type="file" id="file-input" multiple accept="audio/*" />
 
     <script src="./youtube-library.js"></script>
     <script src="./youtube-stream.js"></script>
     <script src="./playback-queue.js"></script>
     <script src="./web-music.js"></script>
+    <script src="./background-keepalive.js"></script>
     <script>
       // --- AUTHENTIC 2000s APPLE AQUA / iPOD OS 6th-GEN SKEUOMORPHIC SVG ICON LIBRARY ---
       const AQUA_ICONS = {
@@ -1342,7 +1368,12 @@
         clickSound: true,
         playOrder: "in-order", // 'in-order' | 'shuffle'
         repeat: "off", // 'off' | 'all' | 'one'
+        floatingPlayer: (() => {
+          try { return window.localStorage.getItem("ipod-classic-floating-player") !== "off"; } catch (error) { return true; }
+        })(),
       };
+      let keepAlive = null; // Background keep-alive for YouTube video mode (set up below).
+      let autoOpenedPip = false;
 
       let navStack = [{ view: "menu", menuId: "main", selectedIndex: 0 }];
       let flowIndex = 0;
@@ -1464,6 +1495,7 @@
         if ("mediaSession" in navigator) {
           navigator.mediaSession.playbackState = state === "stopped" ? "none" : state;
         }
+        syncKeepAlive();
         if (state === "playing") {
           playStateIcon.innerHTML = INLINE_SVGS.statusPlay;
           playStateIcon.style.display = "inline-flex";
@@ -1660,6 +1692,146 @@
         playClickSound();
         cycleRepeatMode(1);
       });
+
+      // --- BACKGROUND KEEP-ALIVE (YOUTUBE VIDEO MODE) ---
+      // See background-keepalive.js: a canvas video with a near-silent audio
+      // track plays while a YouTube song is in video mode, so the phone keeps
+      // the page (and the hidden video player) running with the screen off.
+      const kaVideo = document.getElementById("ka-video");
+      const kaCanvas = document.getElementById("ka-canvas");
+      const kaArt = { src: "", img: null };
+
+      // Only CORS-enabled images keep the canvas capturable, so covers are
+      // loaded with crossOrigin and, failing that, through an image proxy.
+      function loadKeepAliveArt(src) {
+        if (src === kaArt.src) return;
+        kaArt.src = src;
+        kaArt.img = null;
+        if (keepAlive) keepAlive.render();
+        if (!src) return;
+        const attempt = (url, fallback) => {
+          const img = new Image();
+          if (!url.startsWith("data:")) img.crossOrigin = "anonymous";
+          img.onload = () => {
+            if (kaArt.src !== src) return;
+            kaArt.img = img;
+            if (keepAlive) keepAlive.render();
+          };
+          img.onerror = () => {
+            if (kaArt.src === src && fallback) attempt(fallback, null);
+          };
+          img.src = url;
+        };
+        const proxied = /^https:\/\//.test(src) ? `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=320&h=320&fit=cover` : null;
+        attempt(src, proxied);
+      }
+
+      function fitText(ctx, text, maxWidth) {
+        let value = String(text || "");
+        if (ctx.measureText(value).width <= maxWidth) return value;
+        while (value.length > 1 && ctx.measureText(value + "…").width > maxWidth) value = value.slice(0, -1);
+        return value + "…";
+      }
+
+      function currentPlaybackTimes(track) {
+        try {
+          if (usesEmbed(track) && ytPlayer && isYtReady) {
+            return { cur: ytPlayer.getCurrentTime() || 0, dur: ytPlayer.getDuration() || 0 };
+          }
+          return { cur: audio.currentTime || 0, dur: Number.isFinite(audio.duration) ? audio.duration : 0 };
+        } catch (error) {
+          return { cur: 0, dur: 0 };
+        }
+      }
+
+      // Docked: just the cover art (looks like the normal artwork).
+      // Floating window: cover + title, artist, progress and play state.
+      function drawKeepAlive(ctx, { inPip }) {
+        const W = kaCanvas.width;
+        const H = kaCanvas.height;
+        const track = playlist[currentIndex];
+        ctx.fillStyle = "#101418";
+        ctx.fillRect(0, 0, W, H);
+        if (kaArt.img && kaArt.img.naturalWidth) {
+          const img = kaArt.img;
+          const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+          const w = img.naturalWidth * scale;
+          const h = img.naturalHeight * scale;
+          ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+        } else {
+          const g = ctx.createLinearGradient(0, 0, W, H);
+          g.addColorStop(0, "#5aa7ff");
+          g.addColorStop(1, "#1149a6");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = "rgba(255,255,255,0.9)";
+          ctx.font = "bold 120px -apple-system, Helvetica, Arial, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText("♫", W / 2, H / 2 + (inPip ? 0 : 40));
+          ctx.textAlign = "left";
+        }
+        if (!inPip || !track) return;
+        const band = ctx.createLinearGradient(0, H * 0.45, 0, H);
+        band.addColorStop(0, "rgba(0,0,0,0)");
+        band.addColorStop(0.35, "rgba(0,0,0,0.7)");
+        band.addColorStop(1, "rgba(0,0,0,0.92)");
+        ctx.fillStyle = band;
+        ctx.fillRect(0, H * 0.45, W, H * 0.55);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 24px -apple-system, Helvetica, Arial, sans-serif";
+        ctx.fillText(fitText(ctx, track.title, W - 32), 16, H - 74);
+        ctx.fillStyle = "#cfd6de";
+        ctx.font = "18px -apple-system, Helvetica, Arial, sans-serif";
+        ctx.fillText(fitText(ctx, track.artist, W - 32), 16, H - 48);
+        const { cur, dur } = currentPlaybackTimes(track);
+        const pct = dur > 0 ? Math.min(1, cur / dur) : 0;
+        ctx.fillStyle = "rgba(255,255,255,0.25)";
+        ctx.fillRect(16, H - 30, W - 32, 6);
+        ctx.fillStyle = "#5aa7ff";
+        ctx.fillRect(16, H - 30, (W - 32) * pct, 6);
+        ctx.fillStyle = "#cfd6de";
+        ctx.font = "14px -apple-system, Helvetica, Arial, sans-serif";
+        ctx.fillText(formatTime(cur), 16, H - 10);
+        const right = dur > 0 ? "-" + formatTime(Math.max(0, dur - cur)) : "";
+        ctx.fillText(right, W - 16 - ctx.measureText(right).width, H - 10);
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.beginPath();
+        ctx.arc(W - 34, 34, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        if (isPlaying) {
+          ctx.fillRect(W - 42, 23, 6, 22);
+          ctx.fillRect(W - 32, 23, 6, 22);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(W - 40, 22);
+          ctx.lineTo(W - 24, 34);
+          ctx.lineTo(W - 40, 46);
+          ctx.fill();
+        }
+      }
+
+      keepAlive = BackgroundKeepAlive.create({
+        video: kaVideo,
+        canvas: kaCanvas,
+        draw: drawKeepAlive,
+        onPipChange: () => syncKeepAlive(),
+      });
+
+      function syncKeepAlive() {
+        if (!keepAlive) return;
+        const track = playlist[currentIndex];
+        loadKeepAliveArt(track ? track.coverUrl || track.cover || "" : "");
+        keepAlive.setActive(isPlaying && usesEmbed(track));
+        kaVideo.classList.toggle("visible", keepAlive.active && !keepAlive.inPip);
+        if ("mediaSession" in navigator) {
+          // Lets supporting browsers open the floating window automatically.
+          const handler = keepAlive.active && settings.floatingPlayer
+            ? () => { keepAlive.requestPip().catch(() => {}); }
+            : null;
+          try { navigator.mediaSession.setActionHandler("enterpictureinpicture", handler); } catch (error) {}
+        }
+      }
 
       // --- DYNAMIC YOUTUBE LOADER ---
       window.onYouTubeIframeAPIReady = function () {
@@ -1886,6 +2058,14 @@
       }
 
       document.addEventListener("visibilitychange", () => {
+        if (document.hidden && keepAlive && keepAlive.active && settings.floatingPlayer && !keepAlive.inPip) {
+          // Pop out the floating player when leaving the app (where allowed).
+          keepAlive.requestPip().then(() => { autoOpenedPip = true; }, () => {});
+        } else if (!document.hidden && autoOpenedPip && keepAlive) {
+          // Back in the app: close the window it opened automatically.
+          autoOpenedPip = false;
+          keepAlive.exitPip();
+        }
         if (document.hidden) {
           // Web Audio only drives the visualizer and clicks, never the music,
           // so it can always be suspended while hidden (including while a
@@ -2518,7 +2698,15 @@
         if (menuId === "delete-songs") {
           return {
             title: "Delete Songs",
-            items: playlist.length ? playlist.map((track) => ({
+            items: playlist.length ? [
+              {
+                label: `Delete All Songs (${playlist.length})`,
+                chevron: true,
+                iconKey: "songs",
+                caption: "Clear the Library",
+                action: () => pushMenu("delete-all-confirm"),
+              },
+              ...playlist.map((track) => ({
               label: track.title,
               chevron: true,
               art: track.cover,
@@ -2527,11 +2715,28 @@
                 navStack.push({ view: "menu", menuId: "delete-confirm", selectedIndex: 0, track });
                 renderCurrentView();
               },
-            })) : [{
+            })),
+            ] : [{
               label: "No songs to delete",
               caption: "Library is Empty",
               action: () => {},
             }],
+          };
+        }
+
+        if (menuId === "delete-all-confirm") {
+          const count = playlist.length;
+          return {
+            title: "Delete All?",
+            items: [
+              // Cancel comes first so an accidental double press is harmless.
+              { label: "Cancel", iconKey: "songs", caption: "Keep My Songs", action: () => goBack() },
+              { label: `Delete All ${count} Song${count === 1 ? "" : "s"}`, iconKey: "info", caption: "This Can't Be Undone", action: () => {
+                const saved = deleteAllTracks();
+                goBack();
+                showStatusToast(saved ? "All songs removed" : "Save failed");
+              } },
+            ],
           };
         }
 
@@ -2607,6 +2812,18 @@
                 iconKey: "repeat",
                 caption: "Off • Loop All • Loop 1",
                 action: () => cycleRepeatMode(1),
+              },
+              {
+                label: `Floating Player: ${settings.floatingPlayer ? "On" : "Off"}`,
+                iconKey: "nowplaying",
+                caption: "Mini Window on Exit",
+                action: () => {
+                  settings.floatingPlayer = !settings.floatingPlayer;
+                  try { window.localStorage.setItem("ipod-classic-floating-player", settings.floatingPlayer ? "on" : "off"); } catch (error) {}
+                  if (!settings.floatingPlayer && keepAlive && keepAlive.inPip) keepAlive.exitPip();
+                  syncKeepAlive();
+                  renderCurrentView();
+                },
               },
               {
                 label: `Visualizer: ${settings.visualizer ? "On" : "Off"}`,
@@ -2891,8 +3108,11 @@
             npSource.textContent = "YouTube Stream";
           } else if (tabCaptureStream) {
             npSource.textContent = "YouTube Video • Live Tab FFT";
+          } else if (keepAlive && keepAlive.armed) {
+            // The keep-alive video keeps the page (and the video) playing.
+            npSource.textContent = "YouTube • Background Video";
           } else {
-            // The embedded video player only plays while the app is open.
+            // Without the keep-alive the video player only plays while open.
             npSource.textContent = "YouTube Video • Keep App Open";
           }
         } else if (track.type === "web") {
@@ -2978,6 +3198,36 @@
         if (track.cover?.startsWith("blob:")) URL.revokeObjectURL(track.cover);
         updateNowPlayingUI();
         if (wasCurrent) updateMediaMetadata();
+        return saved;
+      }
+
+      // Removes every song (YouTube, web, and local files) and stops playback.
+      function deleteAllTracks() {
+        const removed = playlist.splice(0, playlist.length);
+        if (!removed.length) return true;
+        playbackToken++;
+        currentIndex = -1;
+        flowIndex = 0;
+        upcomingShuffleIndex = null;
+        consecutivePlaybackErrors = 0;
+        isPlaying = false;
+        isYtBuffering = false;
+        pendingYtId = null;
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+        if (ytPlayer && isYtReady && typeof ytPlayer.stopVideo === "function") {
+          ytPlayer.stopVideo();
+        }
+        setPlayStateIndicator("stopped");
+        if (keepAlive && keepAlive.inPip) keepAlive.exitPip();
+        for (const track of removed) {
+          if (track.type === "local" && track.url?.startsWith("blob:")) URL.revokeObjectURL(track.url);
+          if (track.cover?.startsWith("blob:")) URL.revokeObjectURL(track.cover);
+        }
+        const saved = saveLibrary();
+        updateNowPlayingUI();
+        updateMediaMetadata();
         return saved;
       }
 
@@ -3077,8 +3327,8 @@
         playNativeSource(track, entry.url, { resumeAt });
       }
 
-      // Foreground-only fallback: mobile browsers pause the embedded video
-      // player when the app is hidden, so this cannot play in the background.
+      // Video fallback: mobile browsers pause the embedded video player when
+      // the app is hidden, unless the background keep-alive is running.
       function fallbackToEmbed(track, resumeAt = 0) {
         track.playback = "embed";
         audio.pause();
@@ -3096,7 +3346,7 @@
         }
         isPlaying = true;
         setPlayStateIndicator("playing");
-        if (!document.hidden) showStatusToast("Video mode: keep app open");
+        if (!document.hidden && !(keepAlive && keepAlive.armed)) showStatusToast("Video mode: keep app open");
       }
 
       function loadAndPlay(index) {
@@ -3333,7 +3583,7 @@
             return;
           }
           track.streamFailures = 0;
-          if (!document.hidden) {
+          if (!document.hidden || (keepAlive && keepAlive.armed)) {
             fallbackToEmbed(track, resumeAt);
             refreshTrackUI();
             return;
@@ -3459,6 +3709,7 @@
 
       function onUserActivation() {
         unlockNativeAudio();
+        if (keepAlive) keepAlive.arm();
         if (!retryPlayOnGesture) return;
         retryPlayOnGesture = false;
         const track = playlist[currentIndex];

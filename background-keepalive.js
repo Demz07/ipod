@@ -1,0 +1,176 @@
+// Keeps the page "playing media" so phones don't pause the embedded YouTube
+// player when the app is hidden or the screen is off.
+//
+// How it works (the same technique as the Y2K pocket player):
+//   1. A <canvas> is turned into a live video with canvas.captureStream().
+//   2. A near-silent oscillator (gain 0.0001) is added as an audio track via
+//      a Web Audio MediaStreamDestination.
+//   3. That stream plays UNMUTED in a real <video> element, started from a
+//      tap. To the browser the page is now actively playing audible media, so
+//      it keeps running (and the hidden YouTube iframe keeps playing).
+//   4. The same video can pop out into a floating Picture-in-Picture window
+//      that shows the Now Playing card, which also keeps the page alive.
+//
+// The keep-alive only runs while it's needed (YouTube video mode + playing),
+// so it never competes with songs that already play through native <audio>.
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.BackgroundKeepAlive = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  const SILENT_GAIN = 0.0001;
+
+  function create({ video, canvas, draw, fps = 15, win = globalThis, doc = globalThis.document, onPipChange } = {}) {
+    let armed = false;
+    let wanted = false;
+    let inPip = false;
+    let audioCtx = null;
+    let timer = null;
+
+    function render() {
+      try { draw(canvas.getContext("2d"), { inPip }); } catch (error) {}
+    }
+
+    function buildStream() {
+      let stream = null;
+      if (canvas && typeof canvas.captureStream === "function") {
+        render(); // A canvas must have content before capture on some browsers.
+        stream = canvas.captureStream(fps);
+      }
+      const AudioCtx = win.AudioContext || win.webkitAudioContext;
+      if (AudioCtx) {
+        audioCtx = new AudioCtx();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = SILENT_GAIN;
+        const dest = audioCtx.createMediaStreamDestination();
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+        const audioTrack = dest.stream.getAudioTracks()[0];
+        if (stream && audioTrack) stream.addTrack(audioTrack);
+        else if (!stream) stream = dest.stream; // No canvas capture: audio-only keep-alive.
+      }
+      return stream;
+    }
+
+    function resumeAudio() {
+      if (audioCtx && audioCtx.state === "suspended") {
+        try {
+          const result = audioCtx.resume();
+          if (result && typeof result.catch === "function") result.catch(() => {});
+        } catch (error) {}
+      }
+    }
+
+    function playVideo() {
+      video.muted = false;
+      video.volume = 0.01;
+      let attempt;
+      try { attempt = Promise.resolve(video.play()); } catch (error) { attempt = Promise.reject(error); }
+      // If audible playback is refused, a muted video still allows the
+      // floating window (but can't keep audio alive by itself).
+      return attempt.catch(() => {
+        video.muted = true;
+        return video.play();
+      });
+    }
+
+    const shouldRun = () => wanted || inPip;
+
+    function startLoop() {
+      if (!timer) timer = setInterval(render, 1000);
+    }
+
+    function stopLoop() {
+      clearInterval(timer);
+      timer = null;
+    }
+
+    // Call synchronously inside a tap/click so the browser allows audible playback.
+    function arm() {
+      if (armed) {
+        resumeAudio();
+        if (shouldRun() && video.paused) playVideo().catch(() => {});
+        return true;
+      }
+      let stream;
+      try { stream = buildStream(); } catch (error) { return false; }
+      if (!stream) return false;
+      video.srcObject = stream;
+      armed = true;
+      resumeAudio();
+      // Play once from the tap (this unlocks later programmatic starts),
+      // then pause again unless it's needed right now.
+      playVideo().then(() => { if (!shouldRun()) video.pause(); }, () => {});
+      return true;
+    }
+
+    function setActive(on) {
+      wanted = !!on;
+      if (!armed) return;
+      if (shouldRun()) {
+        resumeAudio();
+        render();
+        if (video.paused) playVideo().catch(() => {});
+        startLoop();
+      } else {
+        if (!video.paused) video.pause();
+        stopLoop();
+      }
+    }
+
+    function requestPip() {
+      if (!armed) return Promise.reject(new Error("Not armed"));
+      try {
+        if (typeof video.requestPictureInPicture === "function" && doc && doc.pictureInPictureEnabled) {
+          if (doc.pictureInPictureElement === video) return Promise.resolve();
+          return video.requestPictureInPicture();
+        }
+        if (typeof video.webkitSetPresentationMode === "function" &&
+            (!video.webkitSupportsPresentationMode || video.webkitSupportsPresentationMode("picture-in-picture"))) {
+          video.webkitSetPresentationMode("picture-in-picture");
+          return Promise.resolve();
+        }
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return Promise.reject(new Error("Picture-in-Picture is not supported"));
+    }
+
+    function exitPip() {
+      try {
+        if (doc && doc.pictureInPictureElement === video) return doc.exitPictureInPicture();
+        if (video.webkitPresentationMode === "picture-in-picture") video.webkitSetPresentationMode("inline");
+      } catch (error) {}
+      return Promise.resolve();
+    }
+
+    function setPip(value) {
+      if (inPip === value) return;
+      inPip = value;
+      render();
+      if (inPip) startLoop();
+      else if (!wanted) setActive(false);
+      if (typeof onPipChange === "function") onPipChange(inPip);
+    }
+
+    if (video && typeof video.addEventListener === "function") {
+      video.addEventListener("enterpictureinpicture", () => setPip(true));
+      video.addEventListener("leavepictureinpicture", () => setPip(false));
+      video.addEventListener("webkitpresentationmodechanged", () => setPip(video.webkitPresentationMode === "picture-in-picture"));
+    }
+
+    return {
+      arm,
+      setActive,
+      requestPip,
+      exitPip,
+      render,
+      get armed() { return armed; },
+      get active() { return armed && shouldRun(); },
+      get inPip() { return inPip; },
+    };
+  }
+
+  return { create, SILENT_GAIN };
+});

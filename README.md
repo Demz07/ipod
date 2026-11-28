@@ -32,6 +32,17 @@ Serve the folder over HTTP (for example `python3 -m http.server 8000`) and open 
 node --test tests/*.cjs
 ```
 
+## YouTube in the background (keep-alive)
+
+When no audio-only stream is available for a YouTube song, it plays in the embedded YouTube player ("video mode"). Phones normally pause that player when you leave the app or turn off the screen. To prevent this, `background-keepalive.js` keeps the page "playing media":
+
+1. A `<canvas>` is turned into a live video with `canvas.captureStream()`.
+2. A near-silent oscillator (gain 0.0001) is added as an audio track through a Web Audio `MediaStreamDestination`.
+3. That stream plays **unmuted** in a small `<video>` (shown over the Now Playing cover). It is armed on your first tap, because browsers only allow audible playback that starts from a tap.
+4. When you leave the app, it tries to open a floating Picture-in-Picture mini player with the cover, title, and progress. Turn this off in **Settings → Floating Player**. The window closes again when you return.
+
+The keep-alive runs only while a YouTube song is playing in video mode, so it never affects songs that already play through the native audio element. Now Playing then shows **"YouTube • Background Video"**. Whether a phone keeps the video playing still depends on the browser. Covers are drawn through `wsrv.nl` when the image host doesn't allow cross-origin use.
+
 ## Search Music (plays in the background)
 
 Choose **Search Music** from the main menu (or **Music**) to add songs from sites that stream plain audio, which keeps playing when you switch apps or lock the screen:
@@ -52,3 +63,5 @@ YouTube song IDs, titles, and artists are saved on this device when added and re
 ## Removing songs
 
 Choose **Music → Delete Songs**, select a song, and confirm **Delete Song** using the click wheel or by tapping the screen. Removing the current song stops playback; other songs stay in the queue. For YouTube songs, this also removes the saved entry. It does not delete the original local file or YouTube video.
+
+To clear everything at once, choose **Music → Delete Songs → Delete All Songs (N)** and confirm **Delete All N Songs**. **Cancel** is selected first, so an accidental double press is harmless. This stops playback and removes every song (YouTube, web, and local) along with their saved entries.

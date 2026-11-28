@@ -1,4 +1,4 @@
-const CACHE_NAME = "ipod-classic-shell-v7";
+const CACHE_NAME = "ipod-classic-shell-v8";
 const SHELL = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const SHELL = [
   "./youtube-stream.js",
   "./playback-queue.js",
   "./web-music.js",
+  "./background-keepalive.js",
   "./manifest.webmanifest",
   "./Apple-Logo-Png-Download-768x950.png",
   "./icons/icon-32.png",
