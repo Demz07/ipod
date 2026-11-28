@@ -10,7 +10,7 @@ assert(start >= 0 && end > start, 'background visibility handler must be present
 const source = html.slice(start, end);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(track, suspend) {
+function setup(track, suspend, keepAlive = null, settings = { floatingPlayer: true }) {
   const handlers = {};
   let suspends = 0, resumes = 0, captures = 0;
   const context = {
@@ -25,6 +25,7 @@ function setup(track, suspend) {
     playlist: [track], currentIndex: 0,
     usesNativeAudio: t => !!t && (t.type === 'local' || t.playback === 'stream'),
     connectCaptureSource() { captures++; },
+    keepAlive, settings, autoOpenedPip: false,
     Promise,
   });
   return { doc, handlers, context, counts: () => ({suspends, resumes, captures}) };
@@ -73,4 +74,23 @@ test('every song plays through the single native audio element', () => {
   assert.equal((html.match(/<audio\s+id=/g) || []).length, 1, 'no second (shadow) audio element');
   assert.match(html, /audio\.addEventListener\("error", handleNativeAudioError\)/);
   assert.match(html, /onError: \(e\) =>/, 'embedded player errors skip the song');
+});
+
+test('leaving the app in YouTube video mode opens the floating player (if enabled)', async () => {
+  let requests = 0;
+  let exits = 0;
+  const keepAlive = { active: true, inPip: false, requestPip() { requests++; return Promise.resolve(); }, exitPip() { exits++; } };
+  const on = setup({ type: 'youtube', playback: 'embed' }, null, keepAlive, { floatingPlayer: true });
+  on.doc.hidden = true; on.handlers.visibilitychange();
+  assert.equal(requests, 1);
+  await flush();
+  on.doc.hidden = false; on.handlers.visibilitychange();
+  assert.equal(exits, 1, 'closes the auto-opened window on return');
+  const off = setup({ type: 'youtube', playback: 'embed' }, null, keepAlive, { floatingPlayer: false });
+  off.doc.hidden = true; off.handlers.visibilitychange();
+  assert.equal(requests, 1, 'not when Floating Player is off');
+  const idle = setup({ type: 'local' }, null, { ...keepAlive, active: false }, { floatingPlayer: true });
+  idle.doc.hidden = true; idle.handlers.visibilitychange();
+  assert.equal(requests, 1, 'not when the keep-alive is not running');
+  await flush();
 });
