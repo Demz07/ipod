@@ -59,8 +59,35 @@ test('runs only while active, and keeps running in the floating window', async (
   ka.setActive(false);
   assert.equal(f.video.paused, false, 'still drives the floating window');
   f.listeners.leavepictureinpicture();
-  assert.equal(f.video.paused, true, 'stops once the window closes and it is not needed');
   assert.equal(ka.active, false);
+  assert.equal(f.video.paused, false, 'grace period: not paused straight away');
+  await new Promise((r) => setTimeout(r, 2600));
+  assert.equal(f.video.paused, true, 'stops once the window closes and it is not needed');
+});
+
+test('bridges quick stop/start gaps (e.g. between songs) without pausing', async () => {
+  const f = fakes();
+  const ka = create({ video: f.video, canvas: f.canvas, draw() {}, win: f.win, doc: f.doc, graceMs: 40 });
+  ka.arm(); ka.setActive(true); await flush();
+  f.log.length = 0;
+  ka.setActive(false);        // song ended / still connecting…
+  await new Promise((r) => setTimeout(r, 10));
+  ka.setActive(true);         // …next song starts
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(f.video.paused, false, 'never paused across the gap');
+  assert(!f.log.some((l) => l.startsWith('play')), 'no new play() needed (none would be allowed with the screen off)');
+  ka.setActive(false, { immediate: true }); // the user pressed pause
+  assert.equal(f.video.paused, true);
+});
+
+test('a later tap unmutes a keep-alive that was only allowed to start muted', async () => {
+  const f = fakes({ playRejects: true });
+  const ka = create({ video: f.video, canvas: f.canvas, draw() {}, win: f.win, doc: f.doc });
+  ka.arm(); ka.setActive(true); await flush();
+  assert.equal(ka.audible, false);
+  ka.arm(); // next tap
+  assert.equal(ka.audible, true);
+  ka.setActive(false, { immediate: true }); // stop the redraw timer
 });
 
 test('falls back to muted playback, and to an audio-only stream without canvas capture', async () => {
