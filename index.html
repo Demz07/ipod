@@ -474,7 +474,15 @@
         width: 100%;
         height: 100%;
         object-fit: cover;
+        object-position: center;
         display: block;
+      }
+
+      /* YouTube's 4:3 thumbnails (hqdefault/sddefault/default) have black
+         bars baked in above and below the 16:9 picture. Zoom past them so
+         the artwork fills the square frame edge to edge. */
+      .np-art-img.yt-letterbox {
+        transform: scale(1.34);
       }
 
       /* Background keep-alive video (YouTube video mode). It shows the same
@@ -1701,6 +1709,13 @@
       const kaCanvas = document.getElementById("ka-canvas");
       const kaArt = { src: "", img: null };
 
+      // True for YouTube thumbnails that are 4:3 with black bars baked in
+      // around a 16:9 picture (hqdefault, sddefault, default). mqdefault and
+      // maxresdefault are already 16:9 and need no cropping.
+      function isLetterboxedThumb(url) {
+        return /^https?:\/\/(?:img\.youtube\.com|i\d?\.ytimg\.com)\/vi(?:_webp)?\/[^/]+\/(?:hq|sd)?default\.(?:jpg|webp)(?:[?#].*)?$/i.test(String(url || ""));
+      }
+
       // Only CORS-enabled images keep the canvas capturable, so covers are
       // loaded with crossOrigin and, failing that, through an image proxy.
       function loadKeepAliveArt(src) {
@@ -1722,7 +1737,9 @@
           };
           img.src = url;
         };
-        const proxied = /^https:\/\//.test(src) ? `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=320&h=320&fit=cover` : null;
+        // Keep the original shape (no proxy-side crop) so drawKeepAlive can
+        // trim YouTube's black bars the same way as the cover image.
+        const proxied = /^https:\/\//.test(src) ? `https://wsrv.nl/?url=${encodeURIComponent(src)}&w=480` : null;
         attempt(src, proxied);
       }
 
@@ -1754,10 +1771,25 @@
         ctx.fillRect(0, 0, W, H);
         if (kaArt.img && kaArt.img.naturalWidth) {
           const img = kaArt.img;
-          const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight);
-          const w = img.naturalWidth * scale;
-          const h = img.naturalHeight * scale;
-          ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+          // Source rect: whole image, or just the 16:9 band of a letterboxed
+          // YouTube thumbnail (the middle 75% of its height).
+          let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+          if (isLetterboxedThumb(kaArt.src)) {
+            sy = sh * 0.125;
+            sh *= 0.75;
+          }
+          // Center-crop that rect to fill the square canvas.
+          const target = W / H;
+          if (sw / sh > target) {
+            const cw = sh * target;
+            sx += (sw - cw) / 2;
+            sw = cw;
+          } else {
+            const ch = sw / target;
+            sy += (sh - ch) / 2;
+            sh = ch;
+          }
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
         } else {
           const g = ctx.createLinearGradient(0, 0, W, H);
           g.addColorStop(0, "#5aa7ff");
@@ -3091,6 +3123,7 @@
               ? "Select a song from Music"
               : "Add music from Menu";
           npSource.textContent = "";
+          npArtImg.classList.remove("yt-letterbox");
           npArtImg.src = createPlaceholderCover("♪");
           return;
         }
@@ -3120,6 +3153,7 @@
         } else {
           npSource.textContent = "Local Audio";
         }
+        npArtImg.classList.toggle("yt-letterbox", isLetterboxedThumb(track.cover));
         npArtImg.src = track.cover;
       }
 
